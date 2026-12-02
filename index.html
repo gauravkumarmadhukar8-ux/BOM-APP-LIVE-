@@ -3,6 +3,7 @@
 <head>
 <base target="_top">
 <meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="preconnect" href="https://script.google.com">
 <style>
   :root { --bg:#f6f7f9; --card:#fff; --text:#1c1f24; --muted:#6b7280; --line:#e5e7eb; --accent:#1d4ed8; }
   @media (prefers-color-scheme: dark) {
@@ -40,7 +41,7 @@
   <div class="row">
     <input id="apl" list="apls" placeholder="Type APL name (e.g. CC-002)" autocomplete="off" autocapitalize="characters">
     <button onclick="search()">Go</button>
-    <button class="ghost" id="rbtn" onclick="load()" title="Refresh">⟳</button>
+    <button class="ghost" id="rbtn" onclick="refresh()" title="Refresh">⟳</button>
   </div>
   <datalist id="apls"></datalist>
   <div class="tabs" id="tabs" style="display:none"></div>
@@ -49,49 +50,49 @@
 <main id="out"><div class="empty">Search an APL to see the material required.</div></main>
 
 <script>
-  const EXEC = 'https://script.google.com/macros/s/AKfycby7oy9TE0oReR7jG990x3KhVu39Y46GrSXJ90gohU2hU46yf7klCq0LFGRG37kOLcspoA/exec';
+  const EXEC = 'https://script.google.com/macros/s/AKfycbwZKnrxMF8I5YwCB1E7_ULPo4qhVeqyOTNkXis-Fe-_6tpS8Eb1OZl5D6v2xZ07paAYTw/exec';
   const $ = id => document.getElementById(id);
-  const nz = s => String(s).toLowerCase().replace(/[\s-]/g,'');
-  const get = () => window.google && google.script && google.script.run
-    ? new Promise((ok, no) => google.script.run.withSuccessHandler(ok).withFailureHandler(no).getAll())
-    : fetch(EXEC + '?fn=getAll').then(r => r.json());
+  const nz = s => String(s).toLowerCase().replace(/[\s-]/g,''); let names = [];
+  const run = (fn, arg) => window.google && google.script && google.script.run
+    ? new Promise((ok, no) => google.script.run.withSuccessHandler(ok).withFailureHandler(no)[fn](...(arg === undefined ? [] : [arg])))
+    : fetch(EXEC + '?fn=' + fn + '&arg=' + encodeURIComponent(arg || '')).then(r => r.json());
   const TAB_LABELS = ['Main BOM', 'Green Field', 'SF Green Field'];
   const STAGE_ORDER = ['COVER ASSEMBLY', 'ROTOR ASSEMBLY', 'FINAL ASSEMBLY', 'PACKING', 'HARDWARE'];
   const REFRESH_MS = 60000;
-  let ALL = [], UPD = '', current = '', tab = 0, data = null;
+  let current = '', tab = 0, data = null;
 
   function esc(s) {
     return String(s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
   }
 
+  function loadList() {
+    const fill = l => { names = l; $('apls').innerHTML = l.map(a => '<option value="' + esc(a) + '">').join(''); };
+    try { fill(JSON.parse(localStorage.getItem('names') || '[]')); } catch (e) {}
+    run('getAplList').then(l => { fill(l); try { localStorage.setItem('names', JSON.stringify(l)); } catch (e) {} });
+  }
+  loadList();
+
+  $('apl').addEventListener('keydown', e => { if (e.key === 'Enter') { e.target.blur(); search(); } });
+
   function spin(on) { $('rbtn').innerHTML = on ? '<span class="spin">⟳</span>' : '⟳'; }
 
-  function save(d, store) {
-    ALL = d.apls; UPD = d.updated;
-    $('apls').innerHTML = ALL.map(a => a.apl).sort().map(a => '<option value="' + esc(a) + '">').join('');
-    if (store) try { localStorage.setItem('bom', JSON.stringify(d)); } catch (e) {}
-    const a = current && ALL.find(x => x.apl === current);
-    if (a) render(a);
-  }
-
-  function load() {
-    spin(true);
-    return get().then(d => save(d, true))
-      .catch(e => { $('status').textContent = 'Error: ' + e.message; })
-      .finally(() => spin(false));
-  }
-
-  function search() {
-    const q = nz($('apl').value);
-    if (!q) return;
-    if (!ALL.length) { $('status').textContent = 'Loading data…'; return; }
-    const a = ALL.find(x => nz(x.apl) === q);
-    tab = 0;
-    if (a) { current = a.apl; render(a); }
-    else {
-      current = '';
-      render({ error: 'No APL found named "' + $('apl').value.trim() + '".', suggestions: ALL.filter(x => nz(x.apl).includes(q)).map(x => x.apl).sort().slice(0, 12) });
+  // silent = true keeps the current tab (used by refresh and auto-refresh)
+  function search(silent) {
+    const apl = silent ? current : (names.find(n => nz(n) === nz($('apl').value)) || $('apl').value.trim());
+    if (!apl) return;
+    if (!silent) {
+      current = apl; $('status').textContent = 'Loading…';
+      try { const c = JSON.parse(localStorage.getItem('b_' + nz(apl))); if (c) { tab = 0; render(c); } } catch (e) {}
     }
+    spin(true);
+    run('getBom', apl)
+      .then(d => { spin(false); if (!silent && d.apl) tab = 0; if (d.apl) try { localStorage.setItem('b_' + nz(apl), JSON.stringify(d)); } catch (e) {} render(d); })
+      .catch(e => { spin(false); $('status').textContent = 'Error: ' + e.message; });
+  }
+
+  function refresh() {
+    loadList();
+    if (current) { $('status').textContent = 'Refreshing…'; search(true); }
   }
 
   function render(d) {
@@ -107,7 +108,7 @@
       $('out').innerHTML = h + '</div>';
       return;
     }
-    $('status').textContent = d.apl + ' · updated ' + UPD + ' · auto-refresh every 1 min';
+    $('status').textContent = d.apl + ' · updated ' + d.updated + ' · auto-refresh every 1 min';
     const sets = [d.t1, d.t2, d.t3];
     $('tabs').style.display = 'flex';
     $('tabs').innerHTML = TAB_LABELS.map((l, i) =>
@@ -133,18 +134,3 @@
         '<div class="item"><div><div class="nm">' + esc(r.name || '(no name)') + '</div>' +
         '<div class="cd">' + (r.code ? esc(r.code) : 'no code') + '</div></div>' +
         '<div class="q">' + esc(r.qty || '–') + ' <small>' + esc(r.unit) + '</small></div></div>').join('') +
-      '</div>').join('');
-  }
-
-  function setTab(i) { tab = i; render(data); window.scrollTo(0, 0); }
-  function pick(s) { $('apl').value = s; search(); }
-
-  $('apl').addEventListener('keydown', e => { if (e.key === 'Enter') { e.target.blur(); search(); } });
-  setInterval(() => { if (!document.hidden) load(); }, REFRESH_MS);
-  document.addEventListener('visibilitychange', () => { if (!document.hidden) load(); });
-
-  try { const c = localStorage.getItem('bom'); if (c) save(JSON.parse(c)); } catch (e) {}
-  load();
-</script>
-</body>
-</html>
