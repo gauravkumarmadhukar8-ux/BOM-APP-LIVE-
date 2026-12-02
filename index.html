@@ -1,0 +1,145 @@
+<!DOCTYPE html>
+<html>
+<head>
+<base target="_top">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<style>
+  :root { --bg:#f6f7f9; --card:#fff; --text:#1c1f24; --muted:#6b7280; --line:#e5e7eb; --accent:#1d4ed8; }
+  @media (prefers-color-scheme: dark) {
+    :root { --bg:#14161a; --card:#1d2026; --text:#e8eaed; --muted:#9aa0a6; --line:#2e333b; --accent:#7aa2ff; }
+  }
+  * { box-sizing:border-box; }
+  body { margin:0; font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif; background:var(--bg); color:var(--text); }
+  header { position:sticky; top:0; background:var(--bg); padding:12px; border-bottom:1px solid var(--line); z-index:5; }
+  .row { display:flex; gap:8px; }
+  input { flex:1; min-width:0; font-size:16px; padding:12px; border:1px solid var(--line); border-radius:10px; background:var(--card); color:var(--text); text-transform:uppercase; }
+  button { font-size:15px; padding:12px 16px; border:0; border-radius:10px; background:var(--accent); color:#fff; font-weight:600; }
+  button.ghost { background:var(--card); color:var(--text); border:1px solid var(--line); padding:12px 14px; }
+  #status { font-size:12px; color:var(--muted); margin-top:6px; min-height:16px; }
+  .tabs { display:flex; gap:6px; margin-top:8px; }
+  .tab { flex:1; padding:9px 4px; font-size:13px; text-align:center; border-radius:8px; background:var(--card); border:1px solid var(--line); color:var(--muted); }
+  .tab.on { background:var(--accent); color:#fff; border-color:var(--accent); font-weight:600; }
+  main { padding:12px; }
+  .group { background:var(--card); border:1px solid var(--line); border-radius:12px; margin-bottom:12px; overflow:hidden; }
+  .group h3 { margin:0; padding:10px 12px; font-size:13px; letter-spacing:.04em; text-transform:uppercase; color:var(--muted); border-bottom:1px solid var(--line); }
+  .item { display:flex; justify-content:space-between; gap:10px; padding:10px 12px; border-bottom:1px solid var(--line); }
+  .item:last-child { border-bottom:0; }
+  .nm { font-size:14px; }
+  .cd { font-size:11px; color:var(--muted); margin-top:2px; }
+  .q { text-align:right; white-space:nowrap; font-weight:600; font-size:14px; }
+  .q small { color:var(--muted); font-weight:400; }
+  .empty { text-align:center; color:var(--muted); padding:40px 12px; }
+  .chip { display:inline-block; margin:4px; padding:8px 12px; border-radius:20px; border:1px solid var(--line); background:var(--card); }
+  .spin { display:inline-block; animation:spin .8s linear infinite; }
+  @keyframes spin { to { transform:rotate(360deg); } }
+  html, body {
+  overscroll-behavior-y: none;
+}
+</style>
+</head>
+<body>
+<header>
+  <div class="row">
+    <input id="apl" list="apls" placeholder="Type APL name (e.g. CC-002)" autocomplete="off" autocapitalize="characters">
+    <button onclick="search()">Go</button>
+    <button class="ghost" id="rbtn" onclick="refresh()" title="Refresh">⟳</button>
+  </div>
+  <datalist id="apls"></datalist>
+  <div class="tabs" id="tabs" style="display:none"></div>
+  <div id="status"></div>
+</header>
+<main id="out"><div class="empty">Search an APL to see the material required.</div></main>
+
+<script>
+  const EXEC = 'https://script.google.com/macros/s/AKfycbzWyD1HdsxMNPjsgACjF64FKleRnhK3s-hVu2GC5X66UKjt1Y7avyn1xduf03xBjOW1GA/exec';
+  const $ = id => document.getElementById(id);
+  const nz = s => String(s).toLowerCase().replace(/[\s-]/g,''); let names = [];
+  const run = (fn, arg) => window.google && google.script && google.script.run
+    ? new Promise((ok, no) => google.script.run.withSuccessHandler(ok).withFailureHandler(no)[fn](...(arg === undefined ? [] : [arg])))
+    : fetch(EXEC + '?fn=' + fn + '&arg=' + encodeURIComponent(arg || '')).then(r => r.json());
+  const TAB_LABELS = ['Main BOM', 'Green Field', 'SF Green Field'];
+  const STAGE_ORDER = ['COVER ASSEMBLY', 'ROTOR ASSEMBLY', 'FINAL ASSEMBLY', 'PACKING', 'HARDWARE'];
+  const REFRESH_MS = 60000;   // 1 minute
+  let current = '', tab = 0, data = null;
+
+  function esc(s) {
+    return String(s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+  }
+
+  function loadList() {
+    run('getAplList').then(list => { names = list; $('apls').innerHTML = list.map(a => '<option value="' + esc(a) + '">').join(''); });
+  }
+  loadList();
+
+  $('apl').addEventListener('keydown', e => { if (e.key === 'Enter') { e.target.blur(); search(); } });
+
+  function spin(on) { $('rbtn').innerHTML = on ? '<span class="spin">⟳</span>' : '⟳'; }
+
+  // silent = true keeps the current tab (used by refresh and auto-refresh)
+  function search(silent) {
+    const apl = silent ? current : (names.find(n => nz(n) === nz($('apl').value)) || $('apl').value.trim());
+    if (!apl) return;
+    if (!silent) { current = apl; $('status').textContent = 'Loading…'; }
+    spin(true);
+    run('getBom', apl)
+      .then(d => { spin(false); if (!silent && d.apl) tab = 0; render(d); })
+      .catch(e => { spin(false); $('status').textContent = 'Error: ' + e.message; });
+  }
+
+  function refresh() {
+    loadList();
+    if (current) { $('status').textContent = 'Refreshing…'; search(true); }
+  }
+
+  function render(d) {
+    data = d;
+    if (d.error) {
+      $('tabs').style.display = 'none';
+      $('status').textContent = '';
+      let h = '<div class="empty">' + esc(d.error);
+      if (d.suggestions && d.suggestions.length) {
+        h += '<div style="margin-top:12px">Did you mean:</div>' +
+          d.suggestions.map(s => '<span class="chip" onclick="pick(\'' + esc(s) + '\')">' + esc(s) + '</span>').join('');
+      }
+      $('out').innerHTML = h + '</div>';
+      return;
+    }
+    $('status').textContent = d.apl + ' · updated ' + d.updated + ' · auto-refresh every 1 min';
+    const sets = [d.t1, d.t2, d.t3];
+    $('tabs').style.display = 'flex';
+    $('tabs').innerHTML = TAB_LABELS.map((l, i) =>
+      '<div class="tab ' + (i === tab ? 'on' : '') + '" onclick="setTab(' + i + ')">' + l + ' (' + sets[i].length + ')</div>').join('');
+    drawRows(sets[tab]);
+  }
+
+  function drawRows(rows) {
+    if (!rows.length) { $('out').innerHTML = '<div class="empty">No rows in this block for this APL.</div>'; return; }
+    const groups = {}, order = [];
+    rows.forEach(r => {
+      const g = r.group || '—';
+      if (!groups[g]) { groups[g] = []; order.push(g); }
+      groups[g].push(r);
+    });
+    if (tab === 0) order.sort((a, b) => {
+      const ia = STAGE_ORDER.indexOf(a.toUpperCase()), ib = STAGE_ORDER.indexOf(b.toUpperCase());
+      return (ia < 0 ? 99 : ia) - (ib < 0 ? 99 : ib);
+    });
+    $('out').innerHTML = order.map(g =>
+      '<div class="group"><h3>' + esc(g) + '</h3>' +
+      groups[g].map(r =>
+        '<div class="item"><div><div class="nm">' + esc(r.name || '(no name)') + '</div>' +
+        '<div class="cd">' + (r.code ? esc(r.code) : 'no code') + '</div></div>' +
+        '<div class="q">' + esc(r.qty || '–') + ' <small>' + esc(r.unit) + '</small></div></div>').join('') +
+      '</div>').join('');
+  }
+
+  function setTab(i) { tab = i; render(data); window.scrollTo(0, 0); }
+  function pick(s) { $('apl').value = s; search(); }
+
+  // auto-refresh every 1 minute while an APL is open
+  setInterval(() => { if (current && !document.hidden) search(true); }, REFRESH_MS);
+  // refresh right away when you come back to the app
+  document.addEventListener('visibilitychange', () => { if (!document.hidden && current) search(true); });
+</script>
+</body>
+</html>
